@@ -112,7 +112,8 @@ Tiny TCP/IP stack
 The tiny TCP/IP stack in z80/ (from https://github.com/sahlberg/z80-tcpip) replaces the
 sockets API when usmb2 is built with -DUSMB2_FEATURE_TINY_TCP, which Z80 builds always are.
 It has a single connection and one buffer for both directions, and every SMB2 reply must fit
-in a single TCP segment, unless usmb2 is built with -DUSMB2_FEATURE_REASSEMBLY.
+in a single TCP segment, unless usmb2 is built with -DUSMB2_FEATURE_REASSEMBLY, or, for READs
+on the PS2 IOP, -DUSMB2_FEATURE_DIRECT_READ (see "Streaming PS2 games" below).
 The program sets up the connection with tcp_connect() and hands it to usmb2 in usmb2_tcp
 before calling usmb2_init_context(), which then does not use its ip argument. See
 z80/smb2-cat.c.
@@ -159,6 +160,44 @@ Limits:
 
 
 See ps2-ubms2-cat.c for a linux example on how to use to map a share and read a file.
+
+
+Streaming PS2 games
+-------------------
+Neutrino (https://github.com/rickgaiser/neutrino) plays DVD images from an SMB2 share with
+usmb2 on the tiny TCP/IP stack and z80/ps2smap.c: smb_fhi.irx serves the game's reads,
+which ask for 16 kbyte (8 DVD sectors) at a time.
+
+With -DUSMB2_FEATURE_DIRECT_READ one READ asks for all of it, up to 64 kbyte, and the receive
+callback takes the reply segment by segment: the headers go to the context's buffer, the
+data straight to the caller's buffer, and every other segment is ACKed with an 8 kbyte
+window, so the server keeps a window of segments in flight in the SMAP's 16 kbyte receive
+buffer. No buffer holds a whole reply, so USMB2_FEATURE_REASSEMBLY is not needed.
+
+In the SMAP's buffer a segment's payload starts 2 bytes off a word boundary, and its DMA
+moves whole words, so the data is normally copied, a word at a time with lwl/lwr. Against a
+Linux server usmb2 also has the server cut its second segment short at the window's edge:
+the segments after it then have their data 2 bytes off a word boundary in the caller's
+buffer too, and go there by DMA, without a copy. Windows does not cut segments at the
+window's edge, and usmb2 stops asking it to after the first READ.
+
+Measured on a fat PS2 over 100 Mbit, with Scarface and Samba on Linux, per
+16 kbyte read, from timestamps on the IOP:
+
+                                  2 kbyte READs   DIRECT_READ   DIRECT_READ, data lined
+                                  (before)        (copy)        up and DMA'd (Linux only)
+    whole read                    ~17 ms          3.8 ms        3.2 ms
+    while reading                 0.93 MB/s       4.3 MB/s      5.1 MB/s
+    receive callback per segment  -               137 us        143 us, DMA included
+
+With 2 kbyte READs Scarface's opening FMV stuttered; with DIRECT_READ it plays without frame
+skips, and the game starts 3 seconds sooner (25 s to the FMV, 16 s from the internal HDD).
+smb_fhi.irx takes 22 kbyte of IOP memory (code, data and bss), 320 bytes more than with
+2 kbyte READs and the reassembly buffer. Windows servers were only tried in PCSX2, where
+reads go as in the "copy" column.
+
+-DUSMB2_STATS adds timestamps of each READ's steps and of the receive callback
+(usmb2_stats in z80/slip.h); Neutrino's make SMB_STATS=1 broadcasts them to UDP port 18194.
 
 
 
