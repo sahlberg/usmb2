@@ -91,15 +91,25 @@ static void wait_rx(int usec);
  * have a whole window of segments in flight: they wait in the SMAP's own
  * 16 kbyte receive buffer until the callback gets to them. The slot at
  * rx_head is free, and is where a frame goes on its way to the sink.
+ *
+ * In the SMAP's buffer the payload starts 54 bytes into the frame, 2 bytes
+ * off a word boundary, and the DMA out of it moves whole words. So the
+ * payload can only go straight to where it belongs by DMA when that is 2
+ * bytes off a word boundary too. Where that is depends on where the server
+ * cuts its segments, and the server cuts them at the window's edge: the
+ * caller opens the first window to an edge where the following segments
+ * line up, and every edge advertised after that is in line with it.
  */
 #define TCP_RST 0x04
 #define TCP_ACK 0x10
 static tcp_context_t *stream_tcp;
 static int (*stream_sink)(const uint8_t *p, int len);
+static uint8_t *(*stream_dst)(int len);
+static uint32_t stream_edge; /* of the window we advertised last */
 /* 0 no stream, 1 running, 2 finished, -1 failed */
 static volatile int stream_state;
 static volatile uint32_t stream_bytes;
-static int stream_segs;
+static int stream_segs, stream_direct;
 
 static uint32_t get32(const uint8_t *p)
 {
@@ -127,10 +137,27 @@ uint32_t usmb2_now(void)
 #define ST(x)
 #endif
 
-static void stream_rx(const uint8_t *ip, int len)
+/* An ACK with the window open to STREAM_WINDOW, its edge in line with the first */
+static void stream_ack(tcp_context_t *tcp)
+{
+        uint32_t edge = tcp->ack + STREAM_WINDOW;
+
+        edge += (stream_edge - edge) & 3;
+        stream_edge = edge;
+        tcp_send(tcp, 0, NULL, edge - tcp->ack);
+}
+
+/*
+ * f is the frame, of which the first 56 bytes are read: the headers and,
+ * without IP or TCP options, the first 2 bytes of the payload. The rest is
+ * still in the SMAP's buffer.
+ */
+static void stream_rx(uint8_t *f, int len)
 {
         tcp_context_t *tcp = stream_tcp;
+        const uint8_t *ip = &f[ETH_HDR];
         const uint8_t *th = ip + (ip[0] & 0x0f) * 4;
+        uint8_t *dst;
         int n, off, rc;
         uint32_t ack;
         ST(uint32_t t0 = usmb2_now(); uint32_t t1;)
@@ -157,12 +184,37 @@ static void stream_rx(const uint8_t *ip, int len)
         off = tcp->ack - get32(&th[4]);
         if (off < 0 || off >= n) {
                 ST(usmb2_stats.ooo++;)
-                tcp_send(tcp, 0, NULL, STREAM_WINDOW);
+                stream_ack(tcp);
                 return;
         }
         ST(if (!usmb2_stats.first) usmb2_stats.first = t0;)
-        n -= off;
-        rc = stream_sink(&th[(th[12] >> 4) * 4 + off], n);
+        if (off == 0 && !(n & 1) && th == &ip[20] && th[12] == 0x50 &&
+            (dst = stream_dst(n)) != NULL && ((uintptr_t)dst & 3) == 2) {
+                /*
+                 * Its first 2 bytes are read, the words after them go by
+                 * DMA, and the last 2 bytes, if any, from one more word:
+                 * smap_fifo_read() would read them as a halfword.
+                 */
+                uint32_t w, m = (n - 2) & ~3;
+
+                dst[0] = f[54];
+                dst[1] = f[55];
+                smap_fifo_read(56, dst + 2, m);
+                if (n - 2 != (int)m) {
+                        smap_fifo_read(56 + m, &w, 4);
+                        dst[2 + m] = w;
+                        dst[3 + m] = w >> 8;
+                }
+                rc = stream_sink(NULL, n);
+                stream_direct++;
+                ST(usmb2_stats.direct++;)
+        } else {
+                if (ETH_HDR + len > 56) {
+                        smap_fifo_read(56, &f[56], ((ETH_HDR + len + 3) & ~3) - 56);
+                }
+                n -= off;
+                rc = stream_sink(&th[(th[12] >> 4) * 4 + off], n);
+        }
         ST(t1 = usmb2_now(); usmb2_stats.copy += t1 - t0; usmb2_stats.segs++;)
         tcp->ack += n;
         stream_bytes += n;
@@ -173,21 +225,27 @@ static void stream_rx(const uint8_t *ip, int len)
                 stream_end(rc > 0 ? 2 : -1);
                 return;
         }
-        /* Every other segment: the window leaves the server room meanwhile */
-        if (++stream_segs & 1) {
+        /*
+         * Every other segment, as the window leaves the server room
+         * meanwhile, unless it does not leave room for a full segment
+         */
+        if ((++stream_segs & 1) && stream_edge - tcp->ack >= tcp->ip.pkt_size - 40U) {
                 ST(usmb2_stats.cb += t1 - t0;)
                 return;
         }
-        tcp_send(tcp, 0, NULL, STREAM_WINDOW);
+        stream_ack(tcp);
         ST({ uint32_t t2 = usmb2_now(); usmb2_stats.ack += t2 - t1; usmb2_stats.cb += t2 - t0; })
 }
 
-void ps2smap_stream_start(tcp_context_t *tcp, int (*sink)(const uint8_t *p, int len))
+void ps2smap_stream_start(tcp_context_t *tcp, int (*sink)(const uint8_t *p, int len),
+                          uint8_t *(*dst)(int len), int window)
 {
         stream_tcp = tcp;
         stream_sink = sink;
+        stream_dst = dst;
+        stream_edge = tcp->ack + window;
         stream_bytes = 0;
-        stream_segs = 0;
+        stream_segs = stream_direct = 0;
         stream_state = 1;
         /* Whatever is still queued is stale, and its slot is needed */
         rx_tail = rx_head;
@@ -207,7 +265,7 @@ int ps2smap_stream_wait(void)
                 }
                 wait_rx(1000000);
         } while (stream_state == 1 && stream_bytes != seen);
-        rc = stream_state == 2 ? 0 : -1;
+        rc = stream_state == 2 ? stream_direct : -1;
         stream_state = 0;
         return rc;
 }
@@ -229,8 +287,9 @@ static int rx_tcp(const uint8_t *hdr, uint16_t hdr_len)
         len = (hdr[ETH_HDR + 2] << 8) | hdr[ETH_HDR + 3];
 #ifdef USMB2_FEATURE_DIRECT_READ
         if (stream_state == 1 && len <= FRAME_SIZE - ETH_HDR) {
-                smap_fifo_read(0, RX_SLOT(rx_head).frame, (ETH_HDR + len + 3) & ~3);
-                stream_rx(&RX_SLOT(rx_head).frame[ETH_HDR], len);
+                /* An ethernet frame is at least 60 bytes */
+                smap_fifo_read(0, RX_SLOT(rx_head).frame, 56);
+                stream_rx(RX_SLOT(rx_head).frame, len);
                 return -1;
         }
 #endif

@@ -50,15 +50,20 @@ void ps2smap_set_port(const uint16_t *port);
 /*
  * Hands the payload of the connection's segments to sink(), in sequence, from
  * the receive callback, until sink() returns 1 (done) or -1 (failed). Start
- * it before sending the request. ps2smap_stream_wait() waits for the end, and
- * returns 0 if sink() said done, -1 on failure or after a second without
- * any progress.
+ * it before sending the request, with the window the request opens. dst(len)
+ * says where the next len bytes go, if all of them go to one place, or NULL:
+ * a segment whose payload can go there by DMA does, and sink() gets NULL for
+ * it. Windows advertised later keep their edge in line with the first one.
+ * ps2smap_stream_wait() waits for the end, and returns how many segments went
+ * by DMA if sink() said done, -1 on failure or after a second without any
+ * progress.
  */
 #ifndef STREAM_WINDOW
 #define STREAM_WINDOW 8192
 #endif
 struct tcp_context;
-void ps2smap_stream_start(struct tcp_context *tcp, int (*sink)(const uint8_t *p, int len));
+void ps2smap_stream_start(struct tcp_context *tcp, int (*sink)(const uint8_t *p, int len),
+                          uint8_t *(*dst)(int len), int window);
 int ps2smap_stream_wait(void);
 #endif
 #ifdef USMB2_STATS
@@ -66,6 +71,7 @@ int ps2smap_stream_wait(void);
 struct usmb2_stats {
         uint32_t sent, first, done, wake;  /* of the current READ */
         uint32_t segs, ooo, cb, copy, ack; /* totals */
+        uint32_t direct;                   /* segments that went by DMA */
 };
 extern struct usmb2_stats usmb2_stats;
 uint32_t usmb2_now(void);
