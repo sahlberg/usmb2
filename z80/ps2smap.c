@@ -53,10 +53,20 @@
 
 /*
  * Frames are copied out of the SMAP FIFO in the receive callback, which runs
- * in the smap driver's thread, as the FIFO moves on when it returns. Two, as
- * a reply may be two segments that arrive back to back.
+ * in the smap driver's thread, as the FIFO moves on when it returns. Four, as
+ * the answer to a request can be three segments back to back: an ACK of the
+ * request and the two segments of a 2 kbyte READ's reply, which the
+ * reassembly window allows. With USMB2_FEATURE_DIRECT_READ no READ data
+ * passes through them, and every other reply is one segment, in a window
+ * that opens after the request's ACK: two do.
  */
+#ifndef RX_SLOTS
+#ifdef USMB2_FEATURE_DIRECT_READ
+#define RX_SLOTS 2
+#else
 #define RX_SLOTS 4
+#endif
+#endif
 static struct {
         uint16_t len; /* of the IP packet */
         uint8_t frame[FRAME_SIZE] __attribute__((aligned(4)));
