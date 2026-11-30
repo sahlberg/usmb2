@@ -46,5 +46,29 @@ int ps2smap_init(uint32_t ip, uint32_t mask, uint32_t gw);
  * after an IOP reset. Other TCP packets are dropped.
  */
 void ps2smap_set_port(const uint16_t *port);
+#ifdef USMB2_FEATURE_DIRECT_READ
+/*
+ * Hands the payload of the connection's segments to sink(), in sequence, from
+ * the receive callback, until sink() returns 1 (done) or -1 (failed). Start
+ * it before sending the request. ps2smap_stream_wait() waits for the end, and
+ * returns 0 if sink() said done, -1 on failure or after a second without
+ * any progress.
+ */
+#ifndef STREAM_WINDOW
+#define STREAM_WINDOW 8192
+#endif
+struct tcp_context;
+void ps2smap_stream_start(struct tcp_context *tcp, int (*sink)(const uint8_t *p, int len));
+int ps2smap_stream_wait(void);
+#endif
+#ifdef USMB2_STATS
+/* Timings on the IOP, in system clock ticks (36.864 MHz) */
+struct usmb2_stats {
+        uint32_t sent, first, done, wake;  /* of the current READ */
+        uint32_t segs, ooo, cb, copy, ack; /* totals */
+};
+extern struct usmb2_stats usmb2_stats;
+uint32_t usmb2_now(void);
+#endif
 
 #endif /*_SLIP_H_ */

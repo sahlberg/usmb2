@@ -39,6 +39,8 @@
 
 #include "smap.h"
 #include "mstack.h"
+#include "ip.h"
+#include "tcp.h"
 #include "slip.h"
 
 /* recv_packet() waits for "to" ticks of 1/RS232_TPS seconds, as for SLIP */
@@ -77,6 +79,140 @@ static int evf = -1;
 static uint32_t my_ip, my_mask, my_gw; /* host order */
 static const uint16_t *my_port;        /* network order */
 
+static unsigned int timeout_cb(void *arg);
+static void wait_rx(int usec);
+
+#ifdef USMB2_FEATURE_DIRECT_READ
+/*
+ * A stream: while one runs, the receive callback takes every TCP segment of
+ * the connection itself instead of queueing it. It hands the payload that
+ * comes next in sequence to the sink and ACKs every other segment, with a
+ * window of STREAM_WINDOW bytes. Nothing waits in the two slots, so the server can
+ * have a whole window of segments in flight: they wait in the SMAP's own
+ * 16 kbyte receive buffer until the callback gets to them. The slot at
+ * rx_head is free, and is where a frame goes on its way to the sink.
+ */
+#define TCP_RST 0x04
+#define TCP_ACK 0x10
+static tcp_context_t *stream_tcp;
+static int (*stream_sink)(const uint8_t *p, int len);
+/* 0 no stream, 1 running, 2 finished, -1 failed */
+static volatile int stream_state;
+static volatile uint32_t stream_bytes;
+static int stream_segs;
+
+static uint32_t get32(const uint8_t *p)
+{
+        return (p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3];
+}
+
+static void stream_end(int state)
+{
+        stream_state = state;
+        SetEventFlag(evf, EF_RX);
+}
+
+#ifdef USMB2_STATS
+struct usmb2_stats usmb2_stats;
+
+uint32_t usmb2_now(void)
+{
+        iop_sys_clock_t c;
+
+        GetSystemTime(&c);
+        return c.lo;
+}
+#define ST(x) x
+#else
+#define ST(x)
+#endif
+
+static void stream_rx(const uint8_t *ip, int len)
+{
+        tcp_context_t *tcp = stream_tcp;
+        const uint8_t *th = ip + (ip[0] & 0x0f) * 4;
+        int n, off, rc;
+        uint32_t ack;
+        ST(uint32_t t0 = usmb2_now(); uint32_t t1;)
+
+        n = len - (th - ip) - (th[12] >> 4) * 4;
+        if (n < 0) {
+                return;
+        }
+        if (th[13] & TCP_RST) {
+                stream_end(-1);
+                return;
+        }
+        ack = get32(&th[8]);
+        if ((th[13] & TCP_ACK) && tcp->seq < ack) {
+                tcp->seq = ack;
+        }
+        if (n == 0) {
+                return;
+        }
+        /*
+         * Only what comes next is ours. A segment that starts before it,
+         * a retransmission, may still carry some of it at the end.
+         */
+        off = tcp->ack - get32(&th[4]);
+        if (off < 0 || off >= n) {
+                ST(usmb2_stats.ooo++;)
+                tcp_send(tcp, 0, NULL, STREAM_WINDOW);
+                return;
+        }
+        ST(if (!usmb2_stats.first) usmb2_stats.first = t0;)
+        n -= off;
+        rc = stream_sink(&th[(th[12] >> 4) * 4 + off], n);
+        ST(t1 = usmb2_now(); usmb2_stats.copy += t1 - t0; usmb2_stats.segs++;)
+        tcp->ack += n;
+        stream_bytes += n;
+        if (rc) {
+                /* All there: ACK it and close the window again */
+                tcp_send(tcp, 0, NULL, 0);
+                ST(usmb2_stats.done = usmb2_now(); usmb2_stats.ack += usmb2_stats.done - t1; usmb2_stats.cb += usmb2_stats.done - t0;)
+                stream_end(rc > 0 ? 2 : -1);
+                return;
+        }
+        /* Every other segment: the window leaves the server room meanwhile */
+        if (++stream_segs & 1) {
+                ST(usmb2_stats.cb += t1 - t0;)
+                return;
+        }
+        tcp_send(tcp, 0, NULL, STREAM_WINDOW);
+        ST({ uint32_t t2 = usmb2_now(); usmb2_stats.ack += t2 - t1; usmb2_stats.cb += t2 - t0; })
+}
+
+void ps2smap_stream_start(tcp_context_t *tcp, int (*sink)(const uint8_t *p, int len))
+{
+        stream_tcp = tcp;
+        stream_sink = sink;
+        stream_bytes = 0;
+        stream_segs = 0;
+        stream_state = 1;
+        /* Whatever is still queued is stale, and its slot is needed */
+        rx_tail = rx_head;
+}
+
+int ps2smap_stream_wait(void)
+{
+        uint32_t seen;
+        int rc;
+
+        /* Give up when a second goes by without anything new */
+        do {
+                seen = stream_bytes;
+                ClearEventFlag(evf, 0);
+                if (stream_state != 1) {
+                        break;
+                }
+                wait_rx(1000000);
+        } while (stream_state == 1 && stream_bytes != seen);
+        rc = stream_state == 2 ? 0 : -1;
+        stream_state = 0;
+        return rc;
+}
+#endif /* USMB2_FEATURE_DIRECT_READ */
+
 static int rx_tcp(const uint8_t *hdr, uint16_t hdr_len)
 {
         int ihl;
@@ -91,6 +227,13 @@ static int rx_tcp(const uint8_t *hdr, uint16_t hdr_len)
                 return -1;
         }
         len = (hdr[ETH_HDR + 2] << 8) | hdr[ETH_HDR + 3];
+#ifdef USMB2_FEATURE_DIRECT_READ
+        if (stream_state == 1 && len <= FRAME_SIZE - ETH_HDR) {
+                smap_fifo_read(0, RX_SLOT(rx_head).frame, (ETH_HDR + len + 3) & ~3);
+                stream_rx(&RX_SLOT(rx_head).frame[ETH_HDR], len);
+                return -1;
+        }
+#endif
         if (len > FRAME_SIZE - ETH_HDR ||
             (rx_head - rx_tail + 2 * RX_SLOTS) % (2 * RX_SLOTS) == RX_SLOTS) {
                 return -1; /* full: TCP resends it */
@@ -153,11 +296,20 @@ static unsigned int timeout_cb(void *arg)
         return 0;
 }
 
-int recv_packet(uint8_t *p, int len, int to)
+/* Waits until a frame comes in, or usec microseconds go by */
+static void wait_rx(int usec)
 {
         iop_sys_clock_t clock;
         u32 bits;
 
+        USec2SysClock(usec, &clock);
+        SetAlarm(&clock, timeout_cb, NULL);
+        WaitEventFlag(evf, EF_RX | EF_TIMEOUT, WEF_OR, &bits);
+        CancelAlarm(timeout_cb, NULL);
+}
+
+int recv_packet(uint8_t *p, int len, int to)
+{
         if (rx_tail == rx_head) {
                 if (to <= 0) {
                         return -EAGAIN;
@@ -165,10 +317,7 @@ int recv_packet(uint8_t *p, int len, int to)
                 /* The queue is the truth, the flag only wakes us up */
                 ClearEventFlag(evf, 0);
                 if (rx_tail == rx_head) {
-                        USec2SysClock(to * (1000000 / RS232_TPS), &clock);
-                        SetAlarm(&clock, timeout_cb, NULL);
-                        WaitEventFlag(evf, EF_RX | EF_TIMEOUT, WEF_OR, &bits);
-                        CancelAlarm(timeout_cb, NULL);
+                        wait_rx(to * (1000000 / RS232_TPS));
                 }
                 if (rx_tail == rx_head) {
                         return -EAGAIN;

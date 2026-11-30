@@ -25,6 +25,10 @@
  * USMB2_FEATURE_REASSEMBLY : With USMB2_FEATURE_TINY_TCP, collects replies
  *                          that take several TCP segments, up to
  *                          USMB2_REASSEMBLY_SIZE bytes (a 2 kbyte READ).
+ * USMB2_FEATURE_DIRECT_READ : With USMB2_FEATURE_TINY_TCP on the PS2 IOP
+ *                          (z80/ps2smap.c), READs of up to 64 kbyte go in one
+ *                          request, and the data straight to the caller's
+ *                          buffer from the receive callback.
  * USMB2_FEATURE_STAT  : Adds usmb2_stat()
  * USMB2_FEATURE_MKDIR : Adds usmb2_mkdir()
  * USMB2_FEATURE_UNLINK : Adds usmb2_unlink() and usmb2_rmdir()
