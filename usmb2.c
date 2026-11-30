@@ -40,6 +40,9 @@
 #include "ip.h"
 #include "tcp.h"
 #endif
+#ifdef USMB2_FEATURE_DIRECT_READ
+#include "slip.h"
+#endif
 #ifdef USMB2_FEATURE_NTLM
 #include "ntlm.h"
 #endif /* USMB2_FEATURE_NTLM */
@@ -146,6 +149,123 @@ static void send_rqst_to_socket(void)
         send_pos = 0;
 }
 #endif
+
+#ifdef USMB2_FEATURE_DIRECT_READ
+/*
+ * The reply to a READ, of any size, goes from the receive callback straight
+ * to where it belongs: SPL, SMB2 and READ headers to buf, the data to the
+ * caller's buffer. No buffer for the whole reply, and one round trip for
+ * all of it. Interim replies and replies to other requests pass through.
+ */
+#define RD_HDR (4 + 64 + 16)
+static struct {
+        uint8_t *hdr, *dst;
+        uint32_t count, mid, pos, end;
+        int ok;
+} rd;
+
+/*
+ * In the frame the payload is 2 bytes off a word boundary, the caller's
+ * buffer is not, and memcpy() copies a byte at a time then. This copies
+ * words, loaded with lwl/lwr from wherever they are.
+ */
+struct unaligned32 {
+        uint32_t v;
+} __attribute__((packed));
+
+static void copy_words(uint8_t *d, const uint8_t *s, uint32_t n)
+{
+        for (; n && ((uintptr_t)d & 3); n--) {
+                *d++ = *s++;
+        }
+        for (; n >= 16; n -= 16, d += 16, s += 16) {
+                ((uint32_t *)d)[0] = ((const struct unaligned32 *)s)[0].v;
+                ((uint32_t *)d)[1] = ((const struct unaligned32 *)s)[1].v;
+                ((uint32_t *)d)[2] = ((const struct unaligned32 *)s)[2].v;
+                ((uint32_t *)d)[3] = ((const struct unaligned32 *)s)[3].v;
+        }
+        for (; n; n--) {
+                *d++ = *s++;
+        }
+}
+
+static int read_sink(const uint8_t *p, int len)
+{
+        uint32_t c, i, status;
+
+        while (len) {
+                /* Up to the end of the SPL, then of the PDU */
+                c = (rd.pos < 4 ? 4 : rd.end) - rd.pos;
+                if (c > (uint32_t)len) {
+                        c = len;
+                }
+                if (rd.pos < RD_HDR) {
+                        if (rd.pos + c > RD_HDR) {
+                                c = RD_HDR - rd.pos;
+                        }
+                        memcpy(&rd.hdr[rd.pos], p, c);
+                } else if (rd.ok && (i = rd.pos - RD_HDR) < rd.count) {
+                        copy_words(&rd.dst[i], p, c < rd.count - i ? c : rd.count - i);
+                }
+                rd.pos += c;
+                p += c;
+                len -= c;
+                if (rd.pos == 4) {
+                        rd.end = 4 + ((rd.hdr[1] << 16) | (rd.hdr[2] << 8) | rd.hdr[3]);
+                        if (rd.end < 4 + 64) {
+                                return -1;
+                        }
+                }
+                status = le32toh(*(uint32_t *)&rd.hdr[4 + 8]);
+                if (rd.pos == RD_HDR) {
+                        /* Ours, successful, with the data right after the header */
+                        rd.ok = le32toh(*(uint32_t *)&rd.hdr[4 + 24]) == rd.mid &&
+                                status == STATUS_SUCCESS && rd.hdr[4 + 64 + 2] == 0x50;
+                }
+                if (rd.pos == rd.end) {
+                        if (le32toh(*(uint32_t *)&rd.hdr[4 + 24]) == rd.mid &&
+                            status != STATUS_PENDING) {
+                                return 1;
+                        }
+                        rd.pos = rd.end = rd.ok = 0;
+                }
+        }
+        return 0;
+}
+
+static uint32_t direct_read(struct usmb2_context *usmb2, uint32_t mid, uint8_t *dst, int count)
+{
+        uint32_t status;
+
+        rd.hdr = usmb2->buf;
+        rd.dst = dst;
+        rd.count = count;
+        rd.mid = mid;
+        rd.pos = rd.end = rd.ok = 0;
+        ps2smap_stream_start(usmb2_tcp, read_sink);
+#ifdef USMB2_STATS
+        usmb2_stats.first = usmb2_stats.done = 0;
+#endif
+        tcp_send(usmb2_tcp, send_pos, NULL, STREAM_WINDOW);
+        send_pos = 0;
+#ifdef USMB2_STATS
+        usmb2_stats.sent = usmb2_now();
+#endif
+        if (ps2smap_stream_wait()) {
+                return STATUS_CONNECTION_DISCONNECTED;
+        }
+#ifdef USMB2_STATS
+        usmb2_stats.wake = usmb2_now();
+#endif
+        status = le32toh(*(uint32_t *)&usmb2->buf[4 + 8]);
+        if (status == STATUS_SUCCESS && !rd.ok) {
+                return STATUS_CONNECTION_DISCONNECTED;
+        }
+        /* The READ header goes where usmb2_prw() looks for it */
+        memmove(usmb2->buf, &usmb2->buf[4 + 64], 16);
+        return status;
+}
+#endif /* USMB2_FEATURE_DIRECT_READ */
 
 #ifndef USMB2_FEATURE_TINY_TCP
 /* Closes the socket so that all further reads and writes fail at once */
@@ -258,7 +378,7 @@ static uint32_t usmb2_build_request(struct usmb2_context *usmb2,
         memcpy(&hdr[0], "\xfeSMB", 4);
         /* header length */
         hdr[4] = 64;
-        /* Credit charge in smb2 is 1 per 64kb requested but we never read > 2048 bytes
+        /* Credit charge in smb2 is 1 per 64kb requested but we never read > 64 kbyte
          * so we can hardcode it to 1. NEGOTIATE PROTOCOL must have 0.
          */
         hdr[6] = command != CMD_NEGOTIATE_PROTOCOL;
@@ -279,6 +399,11 @@ static uint32_t usmb2_build_request(struct usmb2_context *usmb2,
         write_to_socket(usmb2, &usmb2->buf[0], 4 + 64 + commandoutcount);
         write_to_socket(usmb2, outdata, outdatacount);
 
+#ifdef USMB2_FEATURE_DIRECT_READ
+        if (command == CMD_READ) {
+                return direct_read(usmb2, current_mid, indata, indatacount);
+        }
+#endif
 #ifdef USMB2_FEATURE_TINY_TCP
         send_rqst_to_socket();
 #endif
