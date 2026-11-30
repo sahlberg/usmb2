@@ -204,7 +204,7 @@ static int read_sink(const uint8_t *p, int len)
                                 c = RD_HDR - rd.pos;
                         }
                         memcpy(&rd.hdr[rd.pos], p, c);
-                } else if (rd.ok && (i = rd.pos - RD_HDR) < rd.count) {
+                } else if (p && rd.ok && (i = rd.pos - RD_HDR) < rd.count) {
                         copy_words(&rd.dst[i], p, c < rd.count - i ? c : rd.count - i);
                 }
                 rd.pos += c;
@@ -233,26 +233,62 @@ static int read_sink(const uint8_t *p, int len)
         return 0;
 }
 
+/*
+ * Whether the server cuts a segment short at the window's edge, and gets the
+ * first window that lines up the rest. Linux does, with TCP_NODELAY or with
+ * nothing in flight. Windows does not: it sends a full segment and waits for
+ * the window to open again, a round trip lost for nothing. So a reply long
+ * enough to cut that has no segment lined up ends it for the connection.
+ */
+static int cut = 1;
+
+/* Where the next len bytes of the reply go, if all of them go to the caller */
+static uint8_t *read_dst(int len)
+{
+        uint32_t i = rd.pos - RD_HDR;
+
+        if (!rd.ok || rd.pos < RD_HDR || rd.pos + len > rd.end || i + len > rd.count) {
+                return NULL;
+        }
+        return &rd.dst[i];
+}
+
 static uint32_t direct_read(struct usmb2_context *usmb2, uint32_t mid, uint8_t *dst, int count)
 {
         uint32_t status;
+        /*
+         * The first window ends where the data that follows is 2 bytes off
+         * a word boundary, as it is in the frames, for the DMA (see
+         * ps2smap.c), and leaves room for two full segments but for those
+         * 2 bytes or so. The server sends the second segment short, cut at
+         * the window's edge, and the segments after it line up. A window of
+         * less than a segment would not do: Linux does not send a segment
+         * that does not fit, it waits.
+         */
+        int mss = usmb2_tcp->ip.pkt_size - 40;
+        int window = cut ? 2 * mss - 4 + ((RD_HDR + 2 - (uintptr_t)dst) & 3) : STREAM_WINDOW;
+        int direct;
 
         rd.hdr = usmb2->buf;
         rd.dst = dst;
         rd.count = count;
         rd.mid = mid;
         rd.pos = rd.end = rd.ok = 0;
-        ps2smap_stream_start(usmb2_tcp, read_sink);
+        ps2smap_stream_start(usmb2_tcp, read_sink, read_dst, window);
 #ifdef USMB2_STATS
         usmb2_stats.first = usmb2_stats.done = 0;
 #endif
-        tcp_send(usmb2_tcp, send_pos, NULL, STREAM_WINDOW);
+        tcp_send(usmb2_tcp, send_pos, NULL, window);
         send_pos = 0;
 #ifdef USMB2_STATS
         usmb2_stats.sent = usmb2_now();
 #endif
-        if (ps2smap_stream_wait()) {
+        direct = ps2smap_stream_wait();
+        if (direct < 0) {
                 return STATUS_CONNECTION_DISCONNECTED;
+        }
+        if (direct == 0 && rd.ok && rd.end > 3U * mss) {
+                cut = 0;
         }
 #ifdef USMB2_STATS
         usmb2_stats.wake = usmb2_now();
