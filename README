@@ -190,6 +190,13 @@ Measured on a fat PS2 over 100 Mbit, with Scarface and Samba on Linux, per
     while reading                 0.93 MB/s       4.3 MB/s      5.1 MB/s
     receive callback per segment  -               137 us        143 us, DMA included
 
+These are reads as Neutrino issues them, 16 kbyte each, and the time each one takes, not
+the most usmb2 can read: about 0.75 ms of a read is the request and the round trip, the
+rest goes with its size, so bigger reads, or reads back to back, would go faster. That was
+not measured. It is more than enough for the DVD drive's full speed (2.2 to 5.4 MB/s), and
+Neutrino holds the game to the drive's speed anyway: during Scarface's FMV the game spends
+15-30% of the time reading.
+
 With 2 kbyte READs Scarface's opening FMV stuttered; with DIRECT_READ it plays without frame
 skips, and the game starts 3 seconds sooner (25 s to the FMV, 16 s from the internal HDD).
 smb_fhi.irx takes 22 kbyte of IOP memory (code, data and bss), 320 bytes more than with
