@@ -105,10 +105,10 @@ static void wait_rx(int usec);
  * In the SMAP's buffer the payload starts 54 bytes into the frame, 2 bytes
  * off a word boundary, and the DMA out of it moves whole words. So the
  * payload can only go straight to where it belongs by DMA when that is 2
- * bytes off a word boundary too. Where that is depends on where the server
- * cuts its segments, and the server cuts them at the window's edge: the
- * caller opens the first window to an edge where the following segments
- * line up, and every edge advertised after that is in line with it.
+ * bytes off a word boundary too. The caller arranges that for full segments
+ * (see usmb2.c's direct_read()); every window edge advertised is in line
+ * with the first, so a server that cuts a segment short at the window's
+ * edge does not put the ones after it out of line.
  */
 #define TCP_RST 0x04
 #define TCP_ACK 0x10
@@ -119,7 +119,7 @@ static uint32_t stream_edge; /* of the window we advertised last */
 /* 0 no stream, 1 running, 2 finished, -1 failed */
 static volatile int stream_state;
 static volatile uint32_t stream_bytes;
-static int stream_segs, stream_direct;
+static int stream_segs;
 
 static uint32_t get32(const uint8_t *p)
 {
@@ -216,7 +216,6 @@ static void stream_rx(uint8_t *f, int len)
                         dst[3 + m] = w >> 8;
                 }
                 rc = stream_sink(NULL, n);
-                stream_direct++;
                 ST(usmb2_stats.direct++;)
         } else {
                 if (ETH_HDR + len > 56) {
@@ -255,7 +254,7 @@ void ps2smap_stream_start(tcp_context_t *tcp, int (*sink)(const uint8_t *p, int 
         stream_dst = dst;
         stream_edge = tcp->ack + window;
         stream_bytes = 0;
-        stream_segs = stream_direct = 0;
+        stream_segs = 0;
         stream_state = 1;
         /* Whatever is still queued is stale, and its slot is needed */
         rx_tail = rx_head;
@@ -275,7 +274,7 @@ int ps2smap_stream_wait(void)
                 }
                 wait_rx(1000000);
         } while (stream_state == 1 && stream_bytes != seen);
-        rc = stream_state == 2 ? stream_direct : -1;
+        rc = stream_state == 2 ? 0 : -1;
         stream_state = 0;
         return rc;
 }

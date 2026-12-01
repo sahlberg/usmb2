@@ -160,7 +160,7 @@ static void send_rqst_to_socket(void)
 #define RD_HDR (4 + 64 + 16)
 static struct {
         uint8_t *hdr, *dst;
-        uint32_t count, mid, pos, end;
+        uint32_t count, mid, pos, end, skip;
         int ok;
 } rd;
 
@@ -204,7 +204,12 @@ static int read_sink(const uint8_t *p, int len)
                                 c = RD_HDR - rd.pos;
                         }
                         memcpy(&rd.hdr[rd.pos], p, c);
-                } else if (p && rd.ok && (i = rd.pos - RD_HDR) < rd.count) {
+                } else if (rd.pos < RD_HDR + rd.skip) {
+                        /* The bytes we asked for before the data: dropped */
+                        if (rd.pos + c > RD_HDR + rd.skip) {
+                                c = RD_HDR + rd.skip - rd.pos;
+                        }
+                } else if (p && rd.ok && (i = rd.pos - RD_HDR - rd.skip) < rd.count) {
                         copy_words(&rd.dst[i], p, c < rd.count - i ? c : rd.count - i);
                 }
                 rd.pos += c;
@@ -233,62 +238,49 @@ static int read_sink(const uint8_t *p, int len)
         return 0;
 }
 
-/*
- * Whether the server cuts a segment short at the window's edge, and gets the
- * first window that lines up the rest. Linux does, with TCP_NODELAY or with
- * nothing in flight. Windows does not: it sends a full segment and waits for
- * the window to open again, a round trip lost for nothing. So a reply long
- * enough to cut that has no segment lined up ends it for the connection.
- */
-static int cut = 1;
-
 /* Where the next len bytes of the reply go, if all of them go to the caller */
 static uint8_t *read_dst(int len)
 {
-        uint32_t i = rd.pos - RD_HDR;
+        uint32_t i = rd.pos - RD_HDR - rd.skip;
 
-        if (!rd.ok || rd.pos < RD_HDR || rd.pos + len > rd.end || i + len > rd.count) {
+        if (!rd.ok || rd.pos < RD_HDR + rd.skip || rd.pos + len > rd.end || i + len > rd.count) {
                 return NULL;
         }
         return &rd.dst[i];
 }
 
+/*
+ * How many bytes before the data a READ for dst asks for, for the data to
+ * line up with the frames for the DMA. In a segment the payload starts 2
+ * bytes off a word boundary (see ps2smap.c), and the server sends full
+ * segments, the first at the start of the reply: byte k of the data, at
+ * RD_HDR + skip + k in the reply, is 2 + RD_HDR + skip + k bytes off a word
+ * boundary in its frame (RD_HDR is a multiple of 4, as is the segment size),
+ * and dst + k in the caller's buffer. They are in line when skip is
+ * dst - 2 - RD_HDR, modulo 4: 2 for a word aligned buffer.
+ */
+#define READ_SKIP(dst) (((uintptr_t)(dst) - 2 - RD_HDR) & 3)
+
 static uint32_t direct_read(struct usmb2_context *usmb2, uint32_t mid, uint8_t *dst, int count)
 {
-        uint32_t status;
-        /*
-         * The first window ends where the data that follows is 2 bytes off
-         * a word boundary, as it is in the frames, for the DMA (see
-         * ps2smap.c), and leaves room for two full segments but for those
-         * 2 bytes or so. The server sends the second segment short, cut at
-         * the window's edge, and the segments after it line up. A window of
-         * less than a segment would not do: Linux does not send a segment
-         * that does not fit, it waits.
-         */
-        int mss = usmb2_tcp->ip.pkt_size - 40;
-        int window = cut ? 2 * mss - 4 + ((RD_HDR + 2 - (uintptr_t)dst) & 3) : STREAM_WINDOW;
-        int direct;
+        uint32_t status, n;
 
         rd.hdr = usmb2->buf;
         rd.dst = dst;
         rd.count = count;
         rd.mid = mid;
         rd.pos = rd.end = rd.ok = 0;
-        ps2smap_stream_start(usmb2_tcp, read_sink, read_dst, window);
+        ps2smap_stream_start(usmb2_tcp, read_sink, read_dst, STREAM_WINDOW);
 #ifdef USMB2_STATS
         usmb2_stats.first = usmb2_stats.done = 0;
 #endif
-        tcp_send(usmb2_tcp, send_pos, NULL, window);
+        tcp_send(usmb2_tcp, send_pos, NULL, STREAM_WINDOW);
         send_pos = 0;
 #ifdef USMB2_STATS
         usmb2_stats.sent = usmb2_now();
 #endif
-        direct = ps2smap_stream_wait();
-        if (direct < 0) {
+        if (ps2smap_stream_wait()) {
                 return STATUS_CONNECTION_DISCONNECTED;
-        }
-        if (direct == 0 && rd.ok && rd.end > 3U * mss) {
-                cut = 0;
         }
 #ifdef USMB2_STATS
         usmb2_stats.wake = usmb2_now();
@@ -297,8 +289,10 @@ static uint32_t direct_read(struct usmb2_context *usmb2, uint32_t mid, uint8_t *
         if (status == STATUS_SUCCESS && !rd.ok) {
                 return STATUS_CONNECTION_DISCONNECTED;
         }
-        /* The READ header goes where usmb2_prw() looks for it */
+        /* The READ header goes where usmb2_prw() looks for it, less skip */
         memmove(usmb2->buf, &usmb2->buf[4 + 64], 16);
+        n = le32toh(*(uint32_t *)&usmb2->buf[4]);
+        *(uint32_t *)&usmb2->buf[4] = htole32(n > rd.skip ? n - rd.skip : 0);
         return status;
 }
 #endif /* USMB2_FEATURE_DIRECT_READ */
@@ -809,8 +803,23 @@ uint8_t *usmb2_readdir(struct usmb2_context *usmb2, uint8_t *dh)
 
 int32_t usmb2_prw(struct usmb2_context *usmb2, int cmd, uint8_t *fid, uint8_t *rbuf, uint8_t *wbuf, int count, uint64_t offset)
 {
-        uint32_t u32;
+        uint32_t u32, skip = 0;
         uint8_t *ptr = usmb2_cmd_hdr(usmb2);
+
+#ifdef USMB2_FEATURE_DIRECT_READ
+        /*
+         * A READ asks for skip bytes before the data too, which lines the
+         * data up for the DMA (see READ_SKIP()). Not at the start of the
+         * file, nor where it would take the READ over 64 kbyte.
+         */
+        if (cmd == CMD_READ) {
+                skip = READ_SKIP(rbuf);
+                if (offset < skip || count > 65536 - 4) {
+                        skip = 0;
+                }
+        }
+        rd.skip = skip;
+#endif
         /*
          * Command header
          */
@@ -821,9 +830,9 @@ int32_t usmb2_prw(struct usmb2_context *usmb2, int cmd, uint8_t *fid, uint8_t *r
                 ptr[2] = 0x70;
         }
         /* length */
-        *(uint32_t *)&ptr[4] = htole32(count);
+        *(uint32_t *)&ptr[4] = htole32(count + skip);
         /* offset */
-        *(uint64_t *)&ptr[8] = htole64(offset);
+        *(uint64_t *)&ptr[8] = htole64(offset - skip);
         /* fid. fid is stored 8 bytes further into the pdu for getinfo vs read/write */
         memcpy(&ptr[16], fid, 16);
 

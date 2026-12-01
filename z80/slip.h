@@ -54,9 +54,8 @@ void ps2smap_set_port(const uint16_t *port);
  * says where the next len bytes go, if all of them go to one place, or NULL:
  * a segment whose payload can go there by DMA does, and sink() gets NULL for
  * it. Windows advertised later keep their edge in line with the first one.
- * ps2smap_stream_wait() waits for the end, and returns how many segments went
- * by DMA if sink() said done, -1 on failure or after a second without any
- * progress.
+ * ps2smap_stream_wait() waits for the end, and returns 0 if sink() said done,
+ * -1 on failure or after a second without any progress.
  */
 #ifndef STREAM_WINDOW
 #define STREAM_WINDOW 8192

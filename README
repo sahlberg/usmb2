@@ -175,20 +175,27 @@ window, so the server keeps a window of segments in flight in the SMAP's 16 kbyt
 buffer. No buffer holds a whole reply, so USMB2_FEATURE_REASSEMBLY is not needed.
 
 In the SMAP's buffer a segment's payload starts 2 bytes off a word boundary, and its DMA
-moves whole words, so the data is normally copied, a word at a time with lwl/lwr. Against a
-Linux server usmb2 also has the server cut its second segment short at the window's edge:
-the segments after it then have their data 2 bytes off a word boundary in the caller's
-buffer too, and go there by DMA, without a copy. Windows does not cut segments at the
-window's edge, and usmb2 stops asking it to after the first READ.
+moves whole words between word boundaries. The data of a READ reply starts 84 bytes in,
+so with full segments it would be 2 bytes out of step with the frame in every segment.
+So a READ asks for 2 bytes before the data too, which the receive callback drops: the data
+then starts 86 bytes in, and in every segment it is 2 bytes off a word boundary in the
+caller's buffer, as in the frame. Each segment but the first, which has the headers, goes
+there by DMA straight from the network adapter. It does not depend on how the server cuts
+its segments, so it works the same with Samba and with Windows. Anything that does not
+line up, as a READ at the start of the file, is copied, a word at a time with lwl/lwr.
 
-Measured on a fat PS2 over 100 Mbit, with Scarface and Samba on Linux, per
+Measured on a fat PS2 over 100 Mbit, with Scarface and Samba 4.24.1 on Linux, per
 16 kbyte read, from timestamps on the IOP:
 
-                                  2 kbyte READs   DIRECT_READ   DIRECT_READ, data lined
-                                  (before)        (copy)        up and DMA'd (Linux only)
-    whole read                    ~17 ms          3.8 ms        3.2 ms
-    while reading                 0.93 MB/s       4.3 MB/s      5.1 MB/s
-    receive callback per segment  -               137 us        143 us, DMA included
+                                  2 kbyte READs   DIRECT_READ
+                                  (before)
+    whole read                    ~17 ms          3.1 ms
+    while reading                 0.93 MB/s       5.3 MB/s
+    segments by DMA               -               10.9 of 11.9
+    receive callback per segment  -               129 us, DMA included
+
+Copying every segment instead, as an earlier version did, took 3.8 ms. Against Windows
+Server 2016, tried in PCSX2, 11 of 12 segments go by DMA too.
 
 These are reads as Neutrino issues them, 16 kbyte each, and the time each one takes, not
 the most usmb2 can read: about 0.75 ms of a read is the request and the round trip, the
@@ -199,9 +206,8 @@ Neutrino holds the game to the drive's speed anyway: during Scarface's FMV the g
 
 With 2 kbyte READs Scarface's opening FMV stuttered; with DIRECT_READ it plays without frame
 skips, and the game starts 3 seconds sooner (25 s to the FMV, 16 s from the internal HDD).
-smb_fhi.irx takes 22 kbyte of IOP memory (code, data and bss), 320 bytes more than with
-2 kbyte READs and the reassembly buffer. Windows servers were only tried in PCSX2, where
-reads go as in the "copy" column.
+smb_fhi.irx takes 22 kbyte of IOP memory (code, data and bss), 336 bytes more than with
+2 kbyte READs and the reassembly buffer.
 
 -DUSMB2_STATS adds timestamps of each READ's steps and of the receive callback
 (usmb2_stats in z80/slip.h); Neutrino's make SMB_STATS=1 broadcasts them to UDP port 18194.
