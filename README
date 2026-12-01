@@ -29,6 +29,11 @@ of the sockets API.
 -DUSMB2_FEATURE_REASSEMBLY, with the tiny stack, collects replies that take several TCP
 segments in a buffer of USMB2_REASSEMBLY_SIZE bytes, by default enough for a 2 kbyte READ.
 
+-DUSMB2_FEATURE_DIRECT_READ, with the tiny stack on the PS2 IOP (z80/ps2smap.c), sends READs
+of up to 64 kbyte in one request and puts the data straight in the caller's buffer from the
+receive callback, by DMA where it lines up. It needs no reassembly buffer. See "Streaming
+PS2 games" below.
+
 -DUSMB2_FEATURE_NTLM adds NTLMSSP/NTLMv2 user/password authentication. This adds a lot of code and
 basically doubles the size of the client.
 This feature currently adds 2658bytes of code when compiled for x86_64.
@@ -164,7 +169,7 @@ See ps2-ubms2-cat.c for a linux example on how to use to map a share and read a 
 
 Streaming PS2 games
 -------------------
-Neutrino (https://github.com/rickgaiser/neutrino) plays DVD images from an SMB2 share with
+Neutrino (https://github.com/ps2max32/neutrino) plays DVD images from an SMB2 share with
 usmb2 on the tiny TCP/IP stack and z80/ps2smap.c: smb_fhi.irx serves the game's reads,
 which ask for 16 kbyte (8 DVD sectors) at a time.
 
@@ -211,6 +216,10 @@ smb_fhi.irx takes 22 kbyte of IOP memory (code, data and bss), 336 bytes more th
 
 -DUSMB2_STATS adds timestamps of each READ's steps and of the receive callback
 (usmb2_stats in z80/slip.h); Neutrino's make SMB_STATS=1 broadcasts them to UDP port 18194.
+
+unfs4 (https://github.com/sahlberg/unfs4), the NFSv4.0 sibling, does the same for Neutrino's
+NFS backend with UNFS4_FEATURE_DIRECT_READ, on the same stream in z80/ps2smap.c: 2.9 ms per
+16 kbyte read from the Linux kernel's NFS server on the same PS2.
 
 
 
