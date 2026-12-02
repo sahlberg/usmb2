@@ -337,6 +337,11 @@ void ps2smap_set_port(const uint16_t *port)
         rx_head = rx_tail = 0;
 }
 
+uint8_t *ps2smap_pkt_buffer(void)
+{
+        return &tx[ETH_HDR];
+}
+
 void send_packet(uint8_t *p, int len)
 {
         uint32_t dst;
@@ -354,7 +359,9 @@ void send_packet(uint8_t *p, int len)
         SMAPGetMACAddress(&tx[6]);
         tx[12] = 0x08;
         tx[13] = 0x00;
-        memcpy(&tx[ETH_HDR], p, len);
+        if (p != &tx[ETH_HDR]) {
+                memcpy(&tx[ETH_HDR], p, len);
+        }
         smap_transmit(tx, ETH_HDR + len, NULL, 0);
 }
 

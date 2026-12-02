@@ -46,6 +46,12 @@ int ps2smap_init(uint32_t ip, uint32_t mask, uint32_t gw);
  * after an IOP reset. Other TCP packets are dropped.
  */
 void ps2smap_set_port(const uint16_t *port);
+/*
+ * Where the stack's IP packets are best built: in the frame that goes out,
+ * after the ethernet header, so that send_packet() does not copy them. It has
+ * room for 1500 bytes, and is 2 bytes off a word boundary.
+ */
+uint8_t *ps2smap_pkt_buffer(void);
 #ifdef USMB2_FEATURE_DIRECT_READ
 /*
  * Hands the payload of the connection's segments to sink(), in sequence, from

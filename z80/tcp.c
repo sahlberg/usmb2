@@ -310,7 +310,7 @@ int tcp_recv_timeout(tcp_context_t *tcp, int len, int to)
                 }
                 if (ptr[20 + 13] & TCP_SYN) {
                         tcp->seq = ack;
-                        tcp->ack = htonl(*(uint32_t *)&ptr[20 + 4]) + 1;
+                        tcp->ack = seq + 1;
                         tcp_send(tcp, 0, NULL, 0);
                         return 0;
                 }
