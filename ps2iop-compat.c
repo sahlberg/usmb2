@@ -56,3 +56,10 @@ char* strdup(const char* s)
     memcpy(str, s, len);
     return str;
 }
+
+#ifdef USMB2_FEATURE_TINY_TCP
+uint32_t usmb2_bswap32(uint32_t x)
+{
+    return HTONL_C(x);
+}
+#endif
