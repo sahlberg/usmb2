@@ -64,6 +64,12 @@ void md5Init(struct MD5Context *ctx){
     ctx->buffer[1] = (uint32_t)B;
     ctx->buffer[2] = (uint32_t)C;
     ctx->buffer[3] = (uint32_t)D;
+    ctx->md4 = 0;
+}
+
+void md4Init(struct MD5Context *ctx){
+    md5Init(ctx);
+    ctx->md4 = 1;
 }
 
 /*
@@ -90,7 +96,7 @@ void md5Update(struct MD5Context *ctx, uint8_t *input_buffer, size_t input_len){
                            (uint32_t)(ctx->input[(j * 4) + 1]) <<  8 |
                            (uint32_t)(ctx->input[(j * 4)]);
             }
-            md5Step(ctx->buffer, input);
+            (ctx->md4 ? md4Step : md5Step)(ctx->buffer, input);
             offset = 0;
         }
     }

@@ -18,7 +18,6 @@
 
 #include "usmb2.h"
 #include "ntlm.h"
-#include "md4.h"
 #include "hmac-md5.h"
 
 #include <stdio.h>
@@ -152,13 +151,14 @@ int ntlm_generate_auth(struct usmb2_context *usmb2,
         /* Generate NTOWFv1 */
         /* The MD4 context is 88 bytes so it fits in the scratch area
         * Store NTOWFv1 at offset 4 + 64 + 24 + 4 */
-        MD4Init((MD4_CTX *)&buf[0]);
+        md4Init((struct MD5Context *)&buf[0]);
         z = 0;
         while (*password) {
-                MD4Update((MD4_CTX *)&buf[0], (unsigned char *)password++, 1);
-                MD4Update((MD4_CTX *)&buf[0], (unsigned char *)&z, 1);
+                md5Update((struct MD5Context *)&buf[0], (uint8_t *)password++, 1);
+                md5Update((struct MD5Context *)&buf[0], (uint8_t *)&z, 1);
         }
-        MD4Final(&out[4], (MD4_CTX *)&buf[0]);
+        md5Finalize((struct MD5Context *)&buf[0]);
+        memcpy(&out[4], ((struct MD5Context *)&buf[0])->input, 16);
 
         /* Compute NTOWFv2 */
         /* We don't have enough scratch area to store NTOWFv2 too :-( */

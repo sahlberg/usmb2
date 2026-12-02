@@ -27,12 +27,11 @@
 #ifdef USMB2_FEATURE_NTLM
 
 #include <stdint.h>
-#include <string.h>
 
-#include "md4.h"
+#include "md5.h"
 
 /* Modified for size: the three rounds are one loop, as in md5.c, and the
- * bit count only has 32 bits. The input is a password, never 512 Mbyte.
+ * buffering, padding and bit count are md5.c's, which MD4 shares.
  */
 
 /* F, G and H are basic MD4 functions.
@@ -51,31 +50,13 @@ static const unsigned char S[12] = {3, 7, 11, 19,  3, 5, 9, 13,  3, 9, 11, 15};
 /* The order round 3 takes the words of the block in */
 static const unsigned char R3[16] = {0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15};
 
-/* MD4 initialization. Begins an MD4 operation, writing a new context.
+/* MD4 basic transformation. Transforms state based on the block, x, in
+ * 32 bit words.
  */
-void MD4Init(MD4_CTX *context)
+void md4Step(uint32_t *state, uint32_t *x)
 {
-  context->count[0] = context->count[1] = 0;
-
-  /* Load magic initialization constants.
-   */
-  context->state[0] = 0x67452301;
-  context->state[1] = 0xefcdab89;
-  context->state[2] = 0x98badcfe;
-  context->state[3] = 0x10325476;
-}
-
-/* MD4 basic transformation. Transforms state based on block.
- */
-static void MD4Transform(uint32_t state[4], unsigned char block[64])
-{
-  uint32_t a = state[0], b = state[1], c = state[2], d = state[3], x[16], t;
+  uint32_t a = state[0], b = state[1], c = state[2], d = state[3], t;
   unsigned int i, k;
-
-  /* Decode the block into 32 bit little-endian words */
-  for (i = 0; i < 16; i++, block += 4)
-    x[i] = ((uint32_t)block[0]) | (((uint32_t)block[1]) << 8) |
-      (((uint32_t)block[2]) << 16) | (((uint32_t)block[3]) << 24);
 
   for (i = 0; i < 48; i++) {
     switch (i >> 4) {
@@ -104,63 +85,6 @@ static void MD4Transform(uint32_t state[4], unsigned char block[64])
   state[1] += b;
   state[2] += c;
   state[3] += d;
-}
-
-/* MD4 block update operation. Continues an MD4 message-digest
-     operation, processing another message block, and updating the
-     context.
- */
-void MD4Update(MD4_CTX *context, unsigned char *input, unsigned int inputLen)
-{
-  unsigned int index, partLen;
-
-  /* Compute number of bytes mod 64 */
-  index = (unsigned int)((context->count[0] >> 3) & 0x3F);
-  /* Update number of bits */
-  context->count[0] += (uint32_t)inputLen << 3;
-
-  partLen = 64 - index;
-
-  /* Transform as many times as possible.
-   */
-  while (inputLen >= partLen) {
-    memcpy(&context->buffer[index], input, partLen);
-    MD4Transform(context->state, context->buffer);
-    input += partLen;
-    inputLen -= partLen;
-    index = 0;
-    partLen = 64;
-  }
-
-  /* Buffer remaining input */
-  memcpy(&context->buffer[index], input, inputLen);
-}
-
-/* MD4 finalization. Ends an MD4 message-digest operation, writing the
-     the message digest.
- */
-void MD4Final(unsigned char digest[16], MD4_CTX *context)
-{
-  uint32_t bits = context->count[0];
-  unsigned char c = 0x80;
-  unsigned int i;
-
-  /* Pad out to 56 mod 64 with a one bit and then zeros
-   */
-  do {
-    MD4Update(context, &c, 1);
-    c = 0;
-  } while (((context->count[0] >> 3) & 0x3f) != 56);
-
-  /* Append the length in bits before padding, 64 bits little-endian */
-  for (i = 0; i < 8; i++, bits >>= 8) {
-    c = bits;
-    MD4Update(context, &c, 1);
-  }
-
-  /* Store state in digest */
-  for (i = 0; i < 16; i++)
-    digest[i] = context->state[i >> 2] >> ((i & 3) << 3);
 }
 
 #endif /* USMB2_FEATURE_NTLM */
