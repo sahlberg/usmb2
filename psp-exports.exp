@@ -1,0 +1,15 @@
+# smb2fs.prx exports. smb2fs is for smb2net.prx, see psp-proxy.h.
+PSP_BEGIN_EXPORTS
+
+PSP_EXPORT_START(syslib, 0, 0x8000)
+PSP_EXPORT_FUNC(module_start)
+PSP_EXPORT_FUNC(module_stop)
+PSP_EXPORT_VAR(module_info)
+PSP_EXPORT_END
+
+PSP_EXPORT_START(smb2fs, 0, 0x4001)
+PSP_EXPORT_FUNC(smb2fsProxyWait)
+PSP_EXPORT_FUNC(smb2fsProxyStop)
+PSP_EXPORT_END
+
+PSP_END_EXPORTS
