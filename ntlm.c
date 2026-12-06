@@ -5,6 +5,8 @@
 
 #if defined(_IOP)
 #include "ps2iop-compat.h"
+#elif defined(_PSP)
+#include "psp-compat.h"
 #else
 #include <endian.h>
 #endif

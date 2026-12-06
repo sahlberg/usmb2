@@ -14,6 +14,10 @@
 #include <stdio.h>
 #if defined(_IOP)
 #include "ps2iop-compat.h"
+#elif defined(_PSP)
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include "psp-compat.h"
 #else
 
 #if !defined(Z80)
@@ -34,6 +38,15 @@
 #endif
 #include <string.h>
 #include <sys/types.h>
+
+#if defined(_PSP)
+/* smb2net.prx makes the socket calls, see psp-proxy.h */
+#define socket(d, t, p) psp_sock_socket()
+#define connect psp_sock_connect
+#define read psp_sock_recv
+#define write psp_sock_send
+#define close psp_sock_close
+#endif
 
 #include "usmb2.h"
 #ifdef USMB2_FEATURE_TINY_TCP

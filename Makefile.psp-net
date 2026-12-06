@@ -1,0 +1,29 @@
+# smb2net.prx, the user module that makes the socket calls of smb2fs.prx.
+# See psp-proxy.h. Build Makefile.psp too.
+TARGET = smb2net
+O = psp-obj
+OBJS = $(O)/psp-net.o $(O)/smb2fs-stub.o
+
+BUILD_PRX = 1
+
+CFLAGS = -Os -G0 -Wall -D_PSP
+ASFLAGS = $(CFLAGS)
+LDFLAGS = -nostartfiles
+LIBS = -lpspnet_inet -lpspnet_resolver
+EXTRA_CLEAN = $(O)/smb2fs-stub.S
+
+PSPSDK = $(shell psp-config --pspsdk-path)
+include $(PSPSDK)/lib/build.mak
+
+$(O)/%.o: %.c
+	@mkdir -p $(O)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+# Stubs for the smb2fs library that smb2fs.prx exports
+$(O)/smb2fs-stub.S: psp-exports.exp
+	@mkdir -p $(O)
+	psp-build-exports -s $<
+	mv smb2fs.S $@
+
+$(O)/smb2fs-stub.o: $(O)/smb2fs-stub.S
+	$(CC) $(ASFLAGS) -c -o $@ $<
