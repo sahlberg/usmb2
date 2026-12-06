@@ -222,6 +222,24 @@ NFS backend with UNFS4_FEATURE_DIRECT_READ, on the same stream in z80/ps2smap.c:
 16 kbyte read from the Linux kernel's NFS server on the same PS2.
 
 
+PSP
+===
+make -f Makefile.psp, with PSPDEV set, builds smb2fs.prx (24 KB): a kernel module
+that registers smb0: with IoFileMgr. A share is the directory smb0:/<name>.
+make -f Makefile.psp-net builds smb2net.prx (3.6 KB), which makes the socket calls.
+sceNetInet and sceNetResolver are user libraries, so the kernel module makes none
+itself: usmb2 posts each call and one thread in smb2net.prx runs it (psp-proxy.h).
+Load smb2fs.prx, then smb2net.prx, once sceNetInetInit() is done and an access
+point is up.
+
+Shares are read from ms0:/SYS-CONF/SMB2.CNF, then ef0:/SYS-CONF/SMB2.CNF. Five
+lines a share, in order: NAME, USERNAME, PASSWORD, SERVER, SHARE. SERVER is a
+hostname or a dotted IPv4 address. Blank lines and lines starting with # are
+ignored. The first file that connects a share is kept. Shares connect on the
+first look at smb0:, and while none is connected each look tries again.
+SMB2_DEVCTL_CONNECT and SMB2_DEVCTL_DISCONNECT_ALL are the same devctls as on
+the PS2. Steps and failures go to ms0:/smb2fs.log.
+
 
 If using it without NTLM support you need to configure the server to allow
 Guest access. On samba you would do this something like:
