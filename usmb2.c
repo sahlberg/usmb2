@@ -18,6 +18,10 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include "psp-compat.h"
+#elif defined(_WII)
+#include <network.h>
+#include <stdlib.h>
+#include "wii-compat.h"
 #else
 
 #if !defined(Z80)
@@ -46,6 +50,14 @@
 #define read psp_sock_recv
 #define write psp_sock_send
 #define close psp_sock_close
+#endif
+#if defined(_WII)
+/* libogc sockets are net_*, and POSIX read/write/close are files. */
+#define socket(d, t, p) net_socket((d), (t), (p))
+#define connect(s, a, l) net_connect((s), (struct sockaddr *)(a), (l))
+#define read(s, b, n) net_read((s), (b), (n))
+#define write(s, b, n) net_write((s), (b), (n))
+#define close(s) net_close((s))
 #endif
 
 #include "usmb2.h"
@@ -474,7 +486,10 @@ static uint32_t usmb2_build_request(struct usmb2_context *usmb2,
                 usmb2->session_id = *(uint64_t *)&hdr[40];
         }
         if (command == CMD_TREE_CONNECT) {
-                usmb2->tree_id = *(uint32_t *)&hdr[36];
+                /* TreeId is little-endian on the wire and host order here:
+                 * the next request stores it with htole32. A raw load is
+                 * only the right number on a little-endian CPU. */
+                usmb2->tree_id = le32toh(*(uint32_t *)&hdr[36]);
         }
 
         /*
@@ -1029,6 +1044,7 @@ struct usmb2_context *usmb2_init_context(uint32_t ip, char *username, char *pass
 #ifndef USMB2_FEATURE_TINY_TCP
         usmb2->fd = socket(AF_INET, SOCK_STREAM, 0);
 
+        memset(&sin, 0, sizeof(sin));
         sin.sin_family = AF_INET;
         sin.sin_port = htons(445);
         memcpy(&sin.sin_addr, &ip, 4);

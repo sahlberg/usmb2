@@ -241,6 +241,18 @@ SMB2_DEVCTL_CONNECT and SMB2_DEVCTL_DISCONNECT_ALL are the same devctls as on
 the PS2. Steps and failures go to ms0:/smb2fs.log.
 
 
+Wii
+===
+make -f Makefile.wii, with DEVKITPPC set, builds libusmb2.a (8 KB of code).
+Bring the network up with net_init() first, then call usmb2_init_context()
+and usmb2_treeconnect() as in ps2-usmb2-cat.c. The address is htonl()'d the
+same way. Sockets are libogc's net_socket, net_connect, net_read, net_write
+and net_close, and the link line is -lusmb2 -logc. The context buffer is
+4096 bytes: a Windows NTLM challenge or a 255-character UTF-16 name does not
+fit in the 512-byte default. A share that requires signing or encryption
+does not connect.
+
+
 If using it without NTLM support you need to configure the server to allow
 Guest access. On samba you would do this something like:
 

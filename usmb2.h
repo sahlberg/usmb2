@@ -48,8 +48,12 @@
  *  64 bytes SMB2 header
  *  56 bytes CREATE request header
  * ... and the remaining bytes for the filename being opened.
+ * 512 leaves room for a short name. A Windows NTLM challenge, or a
+ * 255-character UTF-16 name, does not fit: pass -DUSMB2_SIZE=4096.
  */
+#ifndef USMB2_SIZE
 #define USMB2_SIZE 512
+#endif
 
 struct usmb2_context {
         int fd;

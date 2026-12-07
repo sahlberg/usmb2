@@ -5,3 +5,5 @@ ps2-usmb2-cat
 *.prx
 *.elf
 psp-obj/
+wii-obj/
+libusmb2.a

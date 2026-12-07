@@ -7,6 +7,8 @@
 #include "ps2iop-compat.h"
 #elif defined(_PSP)
 #include "psp-compat.h"
+#elif defined(_WII)
+#include "wii-compat.h"
 #else
 #include <endian.h>
 #endif

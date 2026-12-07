@@ -1,0 +1,48 @@
+# libusmb2.a for Wii homebrew (devkitPPC).
+#   export DEVKITPRO=<path to>devkitpro
+#   export DEVKITPPC=$DEVKITPRO/devkitPPC
+#   make -f Makefile.wii
+#
+# What RiftWii needed when it vendored usmb2
+# (https://github.com/KakarottoCake/Riftwii/pull/700):
+#   Broadway is big-endian, and newlib has no <endian.h> (wii-compat.h).
+#   The socket calls are libogc's net_* (usmb2.c, under _WII).
+#   USMB2_SIZE is 4096. The 512-byte default does not hold a Windows NTLM
+#   challenge or a 255-character UTF-16 name.
+ifeq ($(strip $(DEVKITPPC)),)
+$(error "Please set DEVKITPPC in your environment. export DEVKITPPC=<path to>devkitPPC")
+endif
+ifeq ($(strip $(DEVKITPRO)),)
+DEVKITPRO := $(patsubst %/devkitPPC,%,$(DEVKITPPC))
+endif
+
+PREFIX := $(DEVKITPPC)/bin/powerpc-eabi-
+CC     := $(PREFIX)gcc
+AR     := $(PREFIX)gcc-ar
+
+TARGET := libusmb2.a
+O      := wii-obj
+OBJS   := $(addprefix $(O)/, usmb2.o ntlm.o md4c.o hmac-md5.o md5.o unicode.o)
+
+# -mrvl -mcpu=750 -meabi -mhard-float -DGEKKO is devkitPPC's wii_rules MACHDEP.
+# libogc headers are system headers so their own redefinitions stay quiet.
+CFLAGS := -Os -Wall -mrvl -mcpu=750 -meabi -mhard-float -DGEKKO -D_WII \
+	-DHAVE_SOCK_SIN_LEN -DUSMB2_SIZE=4096 \
+	-DUSMB2_FEATURE_OPENDIR -DUSMB2_FEATURE_WRITE -DUSMB2_FEATURE_NTLM \
+	-DUSMB2_FEATURE_UNICODE -DUSMB2_FEATURE_CLOSE -DUSMB2_FEATURE_STAT \
+	-DUSMB2_FEATURE_MKDIR -DUSMB2_FEATURE_UNLINK -DUSMB2_FEATURE_RENAME \
+	-isystem $(DEVKITPRO)/libogc/include
+
+all: $(TARGET)
+
+$(TARGET): $(OBJS)
+	$(AR) rcs $@ $(OBJS)
+
+$(O)/%.o: %.c
+	@mkdir -p $(O)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+clean:
+	rm -rf $(O) $(TARGET)
+
+.PHONY: all clean
