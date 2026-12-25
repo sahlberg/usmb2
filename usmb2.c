@@ -138,13 +138,14 @@ static int recv_reply_from_socket(uint32_t wanted_mid)
 
 static int send_pos = 0;
 
-static void send_rqst_to_socket(void)
+static void send_rqst_to_socket(int command)
 {
 #ifdef USMB2_FEATURE_REASSEMBLY
         /* Open the window for the whole reply, which then comes at once */
         tcp_send(usmb2_tcp, send_pos, NULL, USMB2_REASSEMBLY_SIZE);
 #else
-        tcp_send(usmb2_tcp, send_pos, NULL, 0);
+        tcp_send(usmb2_tcp, send_pos, NULL,
+                 command == CMD_WRITE ? usmb2_tcp->ip.pkt_size - 44 : 0);
 #endif
         send_pos = 0;
 }
@@ -435,7 +436,7 @@ static uint32_t usmb2_build_request(struct usmb2_context *usmb2,
         }
 #endif
 #ifdef USMB2_FEATURE_TINY_TCP
-        send_rqst_to_socket();
+        send_rqst_to_socket(command);
 #endif
 
  again:
