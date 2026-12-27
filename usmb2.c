@@ -467,13 +467,9 @@ static uint32_t usmb2_build_request(struct usmb2_context *usmb2,
  again:
 #ifdef USMB2_FEATURE_TINY_TCP
         /* Receive the full request from the TCP layer to a buffer */
-#ifdef USMB2_FEATURE_REASSEMBLY
         if (recv_reply_from_socket(current_mid)) {
                 return STATUS_CONNECTION_DISCONNECTED;
         }
-#else
-        recv_reply_from_socket(current_mid);
-#endif
 #endif
 
         /*
